@@ -1,0 +1,153 @@
+import json, os, shutil, socket, subprocess
+from flask import Flask, jsonify, request, send_from_directory
+from werkzeug.utils import secure_filename
+
+BASE = os.path.dirname(os.path.abspath(__file__))
+DATA = os.path.join(BASE, "data")
+WALL = os.path.join(BASE, "static", "wallpapers")
+os.makedirs(DATA, exist_ok=True)
+os.makedirs(WALL, exist_ok=True)
+
+app = Flask(__name__, static_folder="static")
+app.config["SEND_FILE_MAX_AGE_DEFAULT"] = 0
+app.config["MAX_CONTENT_LENGTH"] = 8 * 1024 * 1024
+
+DEFAULT_SETTINGS = {
+    "theme": "dark", "accent": "#4f8cff", "wallpaper": "g1", "brightness": 100,
+    "saver_minutes": 2, "saver_type": "clock", "lock": True, "clock24": True,
+}
+DEFAULT_DEVICES = [
+    {"id": "light1", "name": "Living Light", "type": "light", "on": False},
+    {"id": "fan1", "name": "Fan", "type": "fan", "on": False},
+    {"id": "plug1", "name": "Desk Plug", "type": "plug", "on": True},
+    {"id": "temp1", "name": "Room Temp", "type": "sensor", "value": "24.5°C"},
+]
+
+
+def load(name, default):
+    try:
+        with open(os.path.join(DATA, name)) as f:
+            return json.load(f)
+    except Exception:
+        return default
+
+
+def save(name, obj):
+    p = os.path.join(DATA, name)
+    with open(p + ".tmp", "w") as f:
+        json.dump(obj, f)
+    os.replace(p + ".tmp", p)
+
+
+def get_ip():
+    try:
+        return subprocess.check_output(["hostname", "-I"], text=True).split()[0]
+    except Exception:
+        return "no network"
+
+
+def cpu_temp():
+    with open("/sys/class/thermal/thermal_zone0/temp") as f:
+        return round(int(f.read()) / 1000, 1)
+
+
+def mem_used_pct():
+    m = {}
+    for line in open("/proc/meminfo"):
+        k, v = line.split(":")
+        m[k] = int(v.split()[0])
+    return round(100 * (1 - m["MemAvailable"] / m["MemTotal"]))
+
+
+def uptime():
+    s = int(float(open("/proc/uptime").read().split()[0]))
+    return f"{s // 3600}h {s % 3600 // 60}m"
+
+
+@app.route("/")
+def index():
+    return send_from_directory("static", "index.html")
+
+
+@app.route("/api/stats")
+def stats():
+    total, used, _ = shutil.disk_usage("/")
+    return jsonify(temp=cpu_temp(), ram=mem_used_pct(), disk=round(100 * used / total),
+                   ip=get_ip(), host=socket.gethostname(), uptime=uptime())
+
+
+@app.route("/api/settings", methods=["GET", "POST"])
+def settings():
+    s = {**DEFAULT_SETTINGS, **load("settings.json", {})}
+    if request.method == "POST":
+        for k, v in (request.get_json() or {}).items():
+            if k in DEFAULT_SETTINGS:
+                s[k] = v
+        save("settings.json", s)
+    return jsonify(s)
+
+
+@app.route("/api/notes", methods=["GET", "POST"])
+def notes():
+    if request.method == "POST":
+        save("notes.json", request.get_json() or [])
+    return jsonify(load("notes.json", []))
+
+
+@app.route("/api/devices")
+def devices():
+    return jsonify(load("devices.json", DEFAULT_DEVICES))
+
+
+@app.route("/api/devices/<dev_id>/toggle", methods=["POST"])
+def toggle(dev_id):
+    devs = load("devices.json", DEFAULT_DEVICES)
+    for d in devs:
+        if d["id"] == dev_id and "on" in d:
+            d["on"] = not d["on"]
+    save("devices.json", devs)
+    return jsonify(devs)
+
+
+@app.route("/api/wallpapers")
+def wallpapers():
+    return jsonify(sorted(f for f in os.listdir(WALL) if not f.startswith(".")))
+
+
+@app.route("/api/wallpaper/<name>", methods=["DELETE"])
+def del_wall(name):
+    p = os.path.join(WALL, secure_filename(name))
+    if os.path.isfile(p):
+        os.remove(p)
+    return jsonify(ok=True)
+
+
+@app.route("/upload")
+def upload_page():
+    return ('<!doctype html><meta name=viewport content="width=device-width">'
+            '<body style="font-family:sans-serif;padding:20px"><h2>Upload wallpaper</h2>'
+            '<p>Best size: 480x320 (png, jpg, webp)</p>'
+            '<form method=post action=/api/wallpaper enctype=multipart/form-data>'
+            '<input type=file name=file accept="image/*"><button>Upload</button></form>')
+
+
+@app.route("/api/wallpaper", methods=["POST"])
+def upload_wall():
+    f = request.files.get("file")
+    if not f or not f.filename.lower().endswith((".png", ".jpg", ".jpeg", ".webp")):
+        return "Only png, jpg or webp files.", 400
+    f.save(os.path.join(WALL, secure_filename(f.filename)))
+    return 'Uploaded. <a href="/upload">Upload another</a>'
+
+
+@app.route("/api/power/<action>", methods=["POST"])
+def power(action):
+    if action == "reboot":
+        subprocess.Popen(["sudo", "/usr/bin/systemctl", "reboot"])
+    elif action == "shutdown":
+        subprocess.Popen(["sudo", "/usr/bin/systemctl", "poweroff"])
+    return jsonify(ok=True)
+
+
+if __name__ == "__main__":
+    app.run(host="0.0.0.0", port=8000, threaded=True)
