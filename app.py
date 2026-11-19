@@ -1,4 +1,4 @@
-import json, os, shutil, socket, subprocess
+import json, os, shutil, socket, subprocess, threading, time
 from flask import Flask, jsonify, request, send_from_directory
 from werkzeug.utils import secure_filename
 
@@ -149,5 +149,59 @@ def power(action):
     return jsonify(ok=True)
 
 
+
+def tdc():
+    info = {}
+    try:
+        out = subprocess.check_output(["timedatectl", "show"], text=True, timeout=5)
+        for line in out.splitlines():
+            k, _, v = line.partition("=")
+            info[k] = v
+    except Exception:
+        pass
+    return info
+
+
+ZONES = {"Asia/Kolkata", "UTC", "Asia/Dubai", "Europe/London"}
+
+
+@app.route("/api/time")
+def time_info():
+    i = tdc()
+    return jsonify(now=time.time(), tz=i.get("Timezone", "?"),
+                   ntp=i.get("NTPSynchronized") == "yes", rtc=os.path.exists("/dev/rtc0"))
+
+
+@app.route("/api/timezone", methods=["POST"])
+def set_tz():
+    tz = (request.get_json() or {}).get("tz")
+    if tz not in ZONES:
+        return "bad zone", 400
+    subprocess.run(["sudo", "-n", "/usr/bin/timedatectl", "set-timezone", tz], timeout=10)
+    return jsonify(ok=True)
+
+
+@app.route("/api/time/sync", methods=["POST"])
+def time_sync():
+    for cmd in (["/usr/bin/timedatectl", "set-ntp", "true"],
+                ["/usr/bin/systemctl", "restart", "systemd-timesyncd"]):
+        try:
+            subprocess.run(["sudo", "-n"] + cmd, timeout=15)
+        except Exception:
+            pass
+    return jsonify(ok=True)
+
+
+def rtc_saver():
+    while True:
+        time.sleep(1800)
+        try:
+            if os.path.exists("/dev/rtc0") and tdc().get("NTPSynchronized") == "yes":
+                subprocess.run(["sudo", "-n", "/usr/sbin/hwclock", "--systohc"], timeout=10)
+        except Exception:
+            pass
+
+
 if __name__ == "__main__":
+    threading.Thread(target=rtc_saver, daemon=True).start()
     app.run(host="0.0.0.0", port=8000, threaded=True)

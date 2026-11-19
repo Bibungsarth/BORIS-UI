@@ -1,0 +1,12 @@
+[Unit]
+Description=UI Backend
+After=network.target
+
+[Service]
+User=boris
+WorkingDirectory=/home/boris/ui
+ExecStart=/usr/bin/python3 /home/boris/ui/app.py
+Restart=always
+
+[Install]
+WantedBy=multi-user.target

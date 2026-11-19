@@ -1,0 +1,1 @@
+boris ALL=(ALL) NOPASSWD: /usr/bin/timedatectl set-timezone *, /usr/bin/timedatectl set-ntp true, /usr/bin/systemctl restart systemd-timesyncd, /usr/sbin/hwclock --systohc

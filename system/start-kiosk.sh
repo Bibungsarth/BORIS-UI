@@ -19,5 +19,5 @@ echo "Using $CARD" > ~/kiosk.log
 export XCURSOR_THEME=blank
 export XCURSOR_PATH=$HOME/.icons
 exec cage -s -- chromium --kiosk --noerrdialogs --disable-infobars --no-first-run \
-  --touch-events=enabled --password-store=basic --disable-gpu \
-  http://localhost:8000 >> ~/kiosk.log 2>&1
+  --touch-events=enabled --password-store=basic --force-device-scale-factor=0.96 --disable-gpu --enable-low-end-device-mode --disable-smooth-scrolling \
+  http://localhost:8000 \
