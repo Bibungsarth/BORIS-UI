@@ -1,3 +1,4 @@
+import glob, threading, time
 import json, os, shutil, socket, subprocess, threading, time
 from flask import Flask, jsonify, request, send_from_directory
 from werkzeug.utils import secure_filename
@@ -202,6 +203,87 @@ def rtc_saver():
             pass
 
 
+
+FAN_DEFAULT = {"mode": "auto", "speed": 50}
+_fan_over = False
+
+
+def fan_cmd(*args):
+    try:
+        subprocess.run(["sudo", "-n", "/usr/local/bin/fanctl", *args], timeout=5)
+    except Exception:
+        pass
+
+
+def fan_apply(f):
+    if f.get("mode") == "manual":
+        fan_cmd("set", str(max(0, min(100, int(f.get("speed", 50))))))
+    else:
+        fan_cmd("auto")
+
+
+def fan_hwmon():
+    for d in glob.glob("/sys/class/hwmon/hwmon*"):
+        try:
+            if open(d + "/name").read().strip() == "pwmfan":
+                return d
+        except Exception:
+            pass
+    return None
+
+
+def fan_state():
+    d = fan_hwmon()
+    if not d:
+        return {"available": False}
+
+    def rd(n):
+        try:
+            return int(open(f"{d}/{n}").read())
+        except Exception:
+            return None
+    pwm, rpm = rd("pwm1"), rd("fan1_input")
+    return {"available": True, "pwm": round((pwm or 0) * 100 / 255), "rpm": rpm}
+
+
+@app.route("/api/fan", methods=["GET", "POST"])
+def fan_api():
+    f = {**FAN_DEFAULT, **load("fan.json", {})}
+    if request.method == "POST":
+        j = request.get_json() or {}
+        if j.get("mode") in ("auto", "manual"):
+            f["mode"] = j["mode"]
+        if "speed" in j:
+            f["speed"] = max(0, min(100, int(j["speed"])))
+        save("fan.json", f)
+        fan_apply(f)
+    return jsonify({**f, **fan_state(), "temp": cpu_temp()})
+
+
+def fan_guard():
+    global _fan_over
+    while True:
+        time.sleep(10)
+        try:
+            f = {**FAN_DEFAULT, **load("fan.json", {})}
+            if f["mode"] != "manual":
+                _fan_over = False
+                continue
+            t = cpu_temp()
+            if t >= 75 and not _fan_over:
+                fan_cmd("auto"); _fan_over = True
+            elif t < 65 and _fan_over:
+                fan_apply(f); _fan_over = False
+        except Exception:
+            pass
+
+
+def fan_boot():
+    fan_apply({**FAN_DEFAULT, **load("fan.json", {})})
+    threading.Thread(target=fan_guard, daemon=True).start()
+
+
 if __name__ == "__main__":
     threading.Thread(target=rtc_saver, daemon=True).start()
+    fan_boot()
     app.run(host="0.0.0.0", port=8000, threaded=True)

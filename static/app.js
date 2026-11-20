@@ -369,6 +369,26 @@ function openSettings(b) {
       b.append(el('div', 'info', `${esc(ti.tz)} · ${ti.ntp ? 'synced with internet' : 'NOT synced'} · RTC ${ti.rtc ? 'found' : 'not found'}`));
     } catch (e) {}
 
+    r = sec('Fan');
+    try {
+      const f = await fanGet();
+      if (!f.available) { b.append(el('div', 'info', 'No fan detected on the Pi 5 fan header')); }
+      else {
+        [['auto', 'Auto'], [0, 'Off'], [40, '40%'], [70, '70%'], [100, 'Max']].forEach(([v, l]) => {
+          const on = v === 'auto' ? f.mode === 'auto' : (f.mode === 'manual' && f.speed === v);
+          const x = el('button', 'btn' + (on ? ' on' : ''), l);
+          x.onclick = async () => { await fanSet(v === 'auto' ? { mode: 'auto' } : { mode: 'manual', speed: v }); draw(); };
+          r.append(x);
+        });
+        const r2 = el('div', 'row'); r2.style.marginTop = '.6rem';
+        const sl = el('input'); sl.type = 'range'; sl.min = 0; sl.max = 100; sl.step = 5;
+        sl.value = f.mode === 'auto' ? f.pwm : f.speed;
+        sl.onchange = async () => { await fanSet({ mode: 'manual', speed: +sl.value }); draw(); };
+        r2.append(sl); b.append(r2);
+        b.append(el('div', 'info', `${f.mode === 'auto' ? 'Automatic' : 'Manual ' + f.speed + '%'} · ${f.pwm}% · ${f.rpm == null ? '-' : f.rpm} RPM · CPU ${f.temp}°C`));
+      }
+    } catch (e) {}
+
     r = sec('Brightness');
     const s = el('input'); s.type = 'range'; s.min = 15; s.max = 100; s.value = S.brightness;
     s.oninput = () => { S.brightness = +s.value; setDim(); }; s.onchange = () => save({ brightness: +s.value });
@@ -522,3 +542,29 @@ tick();
     if (swiping || Date.now() < until) { e.stopImmediatePropagation(); e.preventDefault(); }
   }, true);
 })();
+
+/* ===== fan control ===== */
+const fanGet = () => api('/api/fan');
+const fanSet = d => post('/api/fan', d);
+let fanLast = 50;
+const _bsFan = buildShade;
+buildShade = function () {
+  _bsFan();
+  const s = $('#shade'), row = el('div', 'row');
+  row.innerHTML = `<button class="btn" id="qfan" style="flex:0 0 40%">${icon('fan')}<span id="qfl">Fan</span></button><input id="qfs" type="range" min="0" max="100" step="5">`;
+  s.insertBefore(row, s.querySelector('.info'));
+  const btn = row.querySelector('#qfan'), lab = row.querySelector('#qfl'), sl = row.querySelector('#qfs');
+  const show = f => {
+    btn.classList.toggle('on', f.mode === 'auto');
+    lab.textContent = f.mode === 'auto' ? 'Auto' : f.speed + '%';
+    sl.value = f.mode === 'auto' ? (f.pwm || 0) : f.speed;
+    if (f.mode === 'manual') fanLast = f.speed;
+  };
+  fanGet().then(f => { if (!f.available) row.remove(); else show(f); }).catch(() => row.remove());
+  sl.oninput = () => { lab.textContent = sl.value + '%'; btn.classList.remove('on'); };
+  sl.onchange = () => fanSet({ mode: 'manual', speed: +sl.value }).then(show);
+  btn.onclick = async () => {
+    const f = await fanGet();
+    show(await fanSet(f.mode === 'auto' ? { mode: 'manual', speed: fanLast } : { mode: 'auto' }));
+  };
+};
