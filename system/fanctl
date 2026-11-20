@@ -1,0 +1,18 @@
+#!/bin/bash
+H=""
+for d in /sys/class/hwmon/hwmon*; do
+  [ "$(cat $d/name 2>/dev/null)" = "pwmfan" ] && H=$d
+done
+[ -z "$H" ] && { echo "no fan"; exit 1; }
+case "$1" in
+  auto)
+    for c in /sys/class/thermal/cooling_device*; do
+      [ "$(cat $c/type 2>/dev/null)" = "pwm-fan" ] && echo 0 > $c/cur_state
+    done
+    echo 2 > $H/pwm1_enable ;;
+  set)
+    [[ "$2" =~ ^[0-9]+$ ]] && [ "$2" -le 100 ] || exit 2
+    echo 1 > $H/pwm1_enable
+    echo $(( $2 * 255 / 100 )) > $H/pwm1 ;;
+  *) exit 2 ;;
+esac

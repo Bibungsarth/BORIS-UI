@@ -263,9 +263,11 @@ def fan_api():
 def fan_guard():
     global _fan_over
     while True:
-        time.sleep(10)
+        time.sleep(3)
         try:
             f = {**FAN_DEFAULT, **load("fan.json", {})}
+            if f["mode"] == "manual" and not _fan_over:
+                fan_apply(f)
             if f["mode"] != "manual":
                 _fan_over = False
                 continue
